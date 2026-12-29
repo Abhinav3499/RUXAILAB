@@ -610,7 +610,8 @@
                           type="button"
                           data-testid="observation-expand-btn"
                           class="observation-expand-btn align-self-start text-caption font-weight-medium"
-                          @click.stop="openObservationDialog(item)"
+                          :aria-label="`${$t('analytics.testDetails.viewFullComment')} - T${item.taskNumber}`"
+                          @click.stop="openObservationDialog(item, $event)"
                         >
                           {{ $t('analytics.testDetails.viewFullComment') }}
                         </button>
@@ -710,14 +711,15 @@
       v-model="showObservationDialog"
       max-width="640"
       scrollable
-      data-testid="observation-dialog"
+      aria-labelledby="observation-dialog-title"
+      @after-leave="onObservationDialogAfterLeave"
     >
-      <v-card rounded="lg">
+      <v-card rounded="lg" data-testid="observation-dialog">
         <v-card-title
-          class="d-flex align-center justify-space-between px-6 pt-5 pb-3"
+          class="d-flex align-center justify-space-between ga-3 px-6 pt-5 pb-3"
         >
           <div class="min-w-0">
-            <div class="text-h6 font-weight-bold">
+            <div id="observation-dialog-title" class="text-h6 font-weight-bold">
               {{ $t('analytics.testDetails.observations') }}
             </div>
             <div
@@ -725,23 +727,27 @@
               class="text-caption text-medium-emphasis text-truncate"
             >
               {{
-                `T${selectedObservation.taskNumber} · ${selectedObservation.taskName}`
+                [
+                  `T${selectedObservation.taskNumber}`,
+                  selectedObservation.taskName,
+                  selectedObservation.participantName,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
               }}
-              <template v-if="dialogItem?.fullName">
-                {{ ` · ${dialogItem.fullName}` }}
-              </template>
             </div>
           </div>
           <v-btn
             icon="mdi-close"
             variant="text"
             size="small"
+            class="flex-shrink-0"
             :aria-label="$t('buttons.close')"
             @click="closeObservationDialog"
           />
         </v-card-title>
         <v-divider />
-        <v-card-text class="px-6 py-5 observation-dialog-body text-grey-900">
+        <v-card-text class="px-6 py-5 observation-dialog-body">
           {{ selectedObservation?.observationPreview }}
         </v-card-text>
         <v-divider />
@@ -1351,7 +1357,8 @@ const observationResizeObserver =
 
 const setObservationRef = (taskIndex, el) => {
   const prevEl = observationElements.get(taskIndex)
-  if (prevEl && prevEl !== el) {
+  if (prevEl === el) return
+  if (prevEl) {
     observationResizeObserver?.unobserve(prevEl)
     observationElementToTask.delete(prevEl)
   }
@@ -1386,23 +1393,37 @@ const canExpandObservation = (item) =>
   (!!overflowingObservations.value[item.taskIndex] ||
     hasMultilineObservation(item.observationPreview))
 
-const openObservationDialog = (item) => {
+let lastObservationTrigger = null
+
+const openObservationDialog = (item, event) => {
   if (!item?.hasObservations) return
-  selectedObservation.value = item
+  lastObservationTrigger = event?.currentTarget || null
+  selectedObservation.value = {
+    taskIndex: item.taskIndex,
+    taskNumber: item.taskNumber,
+    taskName: item.taskName,
+    participantName: dialogItem.value?.fullName || '',
+    observationPreview: item.observationPreview,
+  }
   showObservationDialog.value = true
 }
 
 const closeObservationDialog = () => {
   showObservationDialog.value = false
-  selectedObservation.value = null
 }
 
-watch(showObservationDialog, (isOpen) => {
-  if (!isOpen) selectedObservation.value = null
-})
+const onObservationDialogAfterLeave = () => {
+  selectedObservation.value = null
+  const trigger = lastObservationTrigger
+  lastObservationTrigger = null
+  if (trigger?.isConnected && typeof trigger.focus === 'function') {
+    trigger.focus()
+  }
+}
 
 watch(showDialog, (isOpen) => {
   if (!isOpen) {
+    lastObservationTrigger = null
     closeObservationDialog()
   } else {
     nextTick(measureAllObservations)
@@ -1410,6 +1431,7 @@ watch(showDialog, (isOpen) => {
 })
 
 watch(dialogItem, () => {
+  lastObservationTrigger = null
   closeObservationDialog()
   nextTick(measureAllObservations)
 })
@@ -1419,6 +1441,7 @@ watch(taskSummaryRows, () => {
 })
 
 onBeforeUnmount(() => {
+  lastObservationTrigger = null
   observationResizeObserver?.disconnect()
   observationElements.clear()
 })
@@ -1657,7 +1680,14 @@ watch(
   overflow-wrap: anywhere;
 }
 
+.min-w-0 {
+  min-width: 0;
+}
+
 .observation-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1676,8 +1706,6 @@ watch(
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
-  max-height: 60vh;
-  overflow-y: auto;
   line-height: 1.6;
 }
 

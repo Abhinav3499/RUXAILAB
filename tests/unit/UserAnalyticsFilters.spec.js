@@ -259,7 +259,7 @@ describe('UserAnalytics long task observations', () => {
     return session
   }
 
-  it('shows expansion only for multiline or overflowing observations', async () => {
+  it('shows expansion only for multiline or overflowing observations and cleans up on ref removal', async () => {
     const session = setupObservations()
     const wrapper = mountView()
     wrapper.vm.dialogItem = session
@@ -279,6 +279,12 @@ describe('UserAnalytics long task observations', () => {
     wrapper.vm.setObservationRef(3, { scrollHeight: 120, clientHeight: 42 })
     expect(wrapper.vm.canExpandObservation(rows[3])).toBe(true)
 
+    wrapper.vm.setObservationRef(3, null)
+    expect(wrapper.vm.canExpandObservation(rows[3])).toBe(false)
+
+    wrapper.vm.setObservationRef(3, { scrollHeight: 120, clientHeight: 42 })
+    expect(wrapper.vm.canExpandObservation(rows[3])).toBe(true)
+
     wrapper.vm.setObservationRef(3, { scrollHeight: 42, clientHeight: 42 })
     expect(wrapper.vm.canExpandObservation(rows[3])).toBe(false)
 
@@ -289,20 +295,64 @@ describe('UserAnalytics long task observations', () => {
     await nextTick()
     wrapper.vm.openObservationDialog(rows[3])
     expect(wrapper.vm.showObservationDialog).toBe(true)
-    expect(wrapper.vm.selectedObservation.observationPreview).toBe(
-      session.tasks[3].taskObservations,
-    )
+    expect(wrapper.vm.selectedObservation).toMatchObject({
+      taskNumber: 4,
+      taskName: 'Overflowing comment task',
+      participantName: 'Ana',
+      observationPreview: session.tasks[3].taskObservations,
+    })
     expect(wrapper.vm.showSessionAnalyticsDialog).toBe(false)
 
-    wrapper.vm.showDialog = false
+    // Switching participant closes the modal but preserves snapshot until after-leave
+    wrapper.vm.dialogItem = { ...session, userDocId: 'u2', fullName: 'Luis' }
     await nextTick()
     expect(wrapper.vm.showObservationDialog).toBe(false)
+    expect(wrapper.vm.selectedObservation.participantName).toBe('Ana')
+
+    wrapper.vm.onObservationDialogAfterLeave()
     expect(wrapper.vm.selectedObservation).toBeNull()
 
     wrapper.unmount()
   })
 
-  it('opens the observation dialog without triggering row click when View full comment is clicked', async () => {
+  it('tracks overflow changes via ResizeObserver and disconnects on unmount', async () => {
+    const originalResizeObserver = global.ResizeObserver
+    let callback = null
+    const observe = jest.fn()
+    const unobserve = jest.fn()
+    const disconnect = jest.fn()
+    global.ResizeObserver = jest.fn((cb) => {
+      callback = cb
+      return { observe, unobserve, disconnect }
+    })
+
+    try {
+      const session = setupObservations()
+      const wrapper = mountView()
+      wrapper.vm.dialogItem = session
+      await nextTick()
+
+      const el = { scrollHeight: 42, clientHeight: 42 }
+      wrapper.vm.setObservationRef(3, el)
+      expect(observe).toHaveBeenCalledWith(el)
+      expect(
+        wrapper.vm.canExpandObservation(wrapper.vm.taskSummaryRows[3]),
+      ).toBe(false)
+
+      el.scrollHeight = 120
+      callback([{ target: el }])
+      expect(
+        wrapper.vm.canExpandObservation(wrapper.vm.taskSummaryRows[3]),
+      ).toBe(true)
+
+      wrapper.unmount()
+      expect(disconnect).toHaveBeenCalledTimes(1)
+    } finally {
+      global.ResizeObserver = originalResizeObserver
+    }
+  })
+
+  it('opens the observation dialog without triggering row click and restores focus after leave', async () => {
     const session = setupObservations()
     const dataTableStub = {
       name: 'v-data-table',
@@ -313,7 +363,7 @@ describe('UserAnalytics long task observations', () => {
           <div
             v-for="item in items"
             :key="item.taskIndex"
-            class="row-stub"
+            :data-testid="'row-' + item.taskIndex"
             @click="$emit('click:row', $event, { item })"
           >
             <slot name="item.observationPreview" :item="item" />
@@ -323,6 +373,7 @@ describe('UserAnalytics long task observations', () => {
     }
 
     const wrapper = shallowMount(UserAnalytics, {
+      attachTo: document.body,
       global: {
         mocks: { $t: (key) => key },
         stubs: {
@@ -330,10 +381,13 @@ describe('UserAnalytics long task observations', () => {
           TaskDetailsModal: true,
           'v-dialog': {
             props: ['modelValue'],
-            template: '<div><slot /></div>',
+            emits: ['after-leave'],
+            template: '<div v-if="modelValue"><slot /></div>',
           },
           'v-card': { template: '<div><slot /></div>' },
+          'v-card-title': { template: '<div><slot /></div>' },
           'v-card-text': { template: '<div><slot /></div>' },
+          'v-card-actions': { template: '<div><slot /></div>' },
           'v-container': { template: '<div><slot /></div>' },
           'v-row': { template: '<div><slot /></div>' },
           'v-col': { template: '<div><slot /></div>' },
@@ -343,15 +397,32 @@ describe('UserAnalytics long task observations', () => {
     })
 
     wrapper.vm.dialogItem = session
+    wrapper.vm.showDialog = true
     await nextTick()
 
     const expandButton = wrapper.find('[data-testid="observation-expand-btn"]')
     expect(expandButton.exists()).toBe(true)
+    expect(expandButton.attributes('aria-label')).toBe(
+      'analytics.testDetails.viewFullComment - T3',
+    )
 
     await expandButton.trigger('click')
     expect(wrapper.vm.showObservationDialog).toBe(true)
-    expect(wrapper.vm.selectedObservation.taskIndex).toBe(2)
     expect(wrapper.vm.showSessionAnalyticsDialog).toBe(false)
+
+    const dialogCard = wrapper.find('[data-testid="observation-dialog"]')
+    expect(dialogCard.exists()).toBe(true)
+    expect(dialogCard.text()).toContain('T3 · Multiline comment task · Ana')
+    expect(dialogCard.text()).toContain('First line\nSecond line')
+
+    wrapper.vm.closeObservationDialog()
+    await nextTick()
+    wrapper.vm.onObservationDialogAfterLeave()
+    expect(wrapper.vm.selectedObservation).toBeNull()
+    expect(document.activeElement).toBe(expandButton.element)
+
+    await wrapper.find('[data-testid="row-1"]').trigger('click')
+    expect(wrapper.vm.showSessionAnalyticsDialog).toBe(true)
 
     wrapper.unmount()
   })
