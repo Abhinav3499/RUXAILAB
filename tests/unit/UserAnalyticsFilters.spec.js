@@ -205,7 +205,9 @@ describe('UserAnalytics task answer preview', () => {
 
 describe('UserAnalytics completion override flag', () => {
   it('marks a task as changed after an admin override', () => {
-    mockStore.state.Tests.Test.testStructure.userTasks = [{ taskName: 'Task 1' }]
+    mockStore.state.Tests.Test.testStructure.userTasks = [
+      { taskName: 'Task 1' },
+    ]
     mockStore.getters.visibleUserAnswers = {
       u1: {
         userDocId: 'u1',
@@ -227,6 +229,130 @@ describe('UserAnalytics completion override flag', () => {
     wrapper.vm.dialogItem = mockStore.getters.visibleUserAnswers.u1
     expect(wrapper.vm.taskSummaryRows[0].completedOverridden).toBe(true)
     expect(wrapper.vm.taskSummaryRows[0].participantCompleted).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('UserAnalytics long task observations', () => {
+  const setupObservations = () => {
+    mockStore.state.Tests.Test.testStructure.userTasks = [
+      { taskName: 'Empty task' },
+      { taskName: 'Short comment task' },
+      { taskName: 'Multiline comment task' },
+      { taskName: 'Overflowing comment task' },
+    ]
+    const session = {
+      userDocId: 'u1',
+      fullName: 'Ana',
+      preTestAnswer: [],
+      tasks: {
+        0: { taskObservations: '   ' },
+        1: { taskObservations: 'Clear and easy.' },
+        2: { taskObservations: 'First line\nSecond line' },
+        3: {
+          taskObservations:
+            "Couldn't find the expected class activity when filtering by week and had to scroll through every module before noticing the toggle.",
+        },
+      },
+    }
+    mockStore.getters.visibleUserAnswers = { u1: session }
+    return session
+  }
+
+  it('shows expansion only for multiline or overflowing observations', async () => {
+    const session = setupObservations()
+    const wrapper = mountView()
+    wrapper.vm.dialogItem = session
+    await nextTick()
+
+    const rows = wrapper.vm.taskSummaryRows
+    expect(rows[0].observationPreview).toBe('-')
+    expect(rows[0].hasObservations).toBe(false)
+    expect(wrapper.vm.canExpandObservation(rows[0])).toBe(false)
+
+    expect(rows[1].hasObservations).toBe(true)
+    expect(wrapper.vm.canExpandObservation(rows[1])).toBe(false)
+
+    expect(wrapper.vm.canExpandObservation(rows[2])).toBe(true)
+    expect(wrapper.vm.canExpandObservation(rows[3])).toBe(false)
+
+    wrapper.vm.setObservationRef(3, { scrollHeight: 120, clientHeight: 42 })
+    expect(wrapper.vm.canExpandObservation(rows[3])).toBe(true)
+
+    wrapper.vm.setObservationRef(3, { scrollHeight: 42, clientHeight: 42 })
+    expect(wrapper.vm.canExpandObservation(rows[3])).toBe(false)
+
+    wrapper.vm.openObservationDialog(rows[0])
+    expect(wrapper.vm.showObservationDialog).toBe(false)
+
+    wrapper.vm.showDialog = true
+    await nextTick()
+    wrapper.vm.openObservationDialog(rows[3])
+    expect(wrapper.vm.showObservationDialog).toBe(true)
+    expect(wrapper.vm.selectedObservation.observationPreview).toBe(
+      session.tasks[3].taskObservations,
+    )
+    expect(wrapper.vm.showSessionAnalyticsDialog).toBe(false)
+
+    wrapper.vm.showDialog = false
+    await nextTick()
+    expect(wrapper.vm.showObservationDialog).toBe(false)
+    expect(wrapper.vm.selectedObservation).toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('opens the observation dialog without triggering row click when View full comment is clicked', async () => {
+    const session = setupObservations()
+    const dataTableStub = {
+      name: 'v-data-table',
+      props: ['items'],
+      emits: ['click:row'],
+      template: `
+        <div>
+          <div
+            v-for="item in items"
+            :key="item.taskIndex"
+            class="row-stub"
+            @click="$emit('click:row', $event, { item })"
+          >
+            <slot name="item.observationPreview" :item="item" />
+          </div>
+        </div>
+      `,
+    }
+
+    const wrapper = shallowMount(UserAnalytics, {
+      global: {
+        mocks: { $t: (key) => key },
+        stubs: {
+          SessionAnalyticsDialog: true,
+          TaskDetailsModal: true,
+          'v-dialog': {
+            props: ['modelValue'],
+            template: '<div><slot /></div>',
+          },
+          'v-card': { template: '<div><slot /></div>' },
+          'v-card-text': { template: '<div><slot /></div>' },
+          'v-container': { template: '<div><slot /></div>' },
+          'v-row': { template: '<div><slot /></div>' },
+          'v-col': { template: '<div><slot /></div>' },
+          'v-data-table': dataTableStub,
+        },
+      },
+    })
+
+    wrapper.vm.dialogItem = session
+    await nextTick()
+
+    const expandButton = wrapper.find('[data-testid="observation-expand-btn"]')
+    expect(expandButton.exists()).toBe(true)
+
+    await expandButton.trigger('click')
+    expect(wrapper.vm.showObservationDialog).toBe(true)
+    expect(wrapper.vm.selectedObservation.taskIndex).toBe(2)
+    expect(wrapper.vm.showSessionAnalyticsDialog).toBe(false)
+
     wrapper.unmount()
   })
 })

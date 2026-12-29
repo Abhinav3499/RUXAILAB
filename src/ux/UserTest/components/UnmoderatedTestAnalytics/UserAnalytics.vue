@@ -584,7 +584,7 @@
                     </template>
 
                     <template #item.observationPreview="{ item }">
-                      <div class="d-flex flex-column gap-1">
+                      <div class="d-flex flex-column ga-1 py-2">
                         <v-chip
                           v-if="item.hasObservations"
                           size="x-small"
@@ -594,9 +594,26 @@
                         >
                           Observations added
                         </v-chip>
-                        <span class="table-preview text-grey-900">
+                        <span
+                          :ref="(el) => setObservationRef(item.taskIndex, el)"
+                          class="table-preview text-grey-900"
+                          :title="
+                            item.hasObservations
+                              ? item.observationPreview
+                              : undefined
+                          "
+                        >
                           {{ item.observationPreview }}
                         </span>
+                        <button
+                          v-if="canExpandObservation(item)"
+                          type="button"
+                          data-testid="observation-expand-btn"
+                          class="observation-expand-btn align-self-start text-caption font-weight-medium"
+                          @click.stop="openObservationDialog(item)"
+                        >
+                          {{ $t('analytics.testDetails.viewFullComment') }}
+                        </button>
                       </div>
                     </template>
 
@@ -688,11 +705,58 @@
       :user-session="selectedUserSession"
       @close="closeTaskDetailsModal"
     />
+
+    <v-dialog
+      v-model="showObservationDialog"
+      max-width="640"
+      scrollable
+      data-testid="observation-dialog"
+    >
+      <v-card rounded="lg">
+        <v-card-title
+          class="d-flex align-center justify-space-between px-6 pt-5 pb-3"
+        >
+          <div class="min-w-0">
+            <div class="text-h6 font-weight-bold">
+              {{ $t('analytics.testDetails.observations') }}
+            </div>
+            <div
+              v-if="selectedObservation"
+              class="text-caption text-medium-emphasis text-truncate"
+            >
+              {{
+                `T${selectedObservation.taskNumber} · ${selectedObservation.taskName}`
+              }}
+              <template v-if="dialogItem?.fullName">
+                {{ ` · ${dialogItem.fullName}` }}
+              </template>
+            </div>
+          </div>
+          <v-btn
+            icon="mdi-close"
+            variant="text"
+            size="small"
+            :aria-label="$t('buttons.close')"
+            @click="closeObservationDialog"
+          />
+        </v-card-title>
+        <v-divider />
+        <v-card-text class="px-6 py-5 observation-dialog-body text-grey-900">
+          {{ selectedObservation?.observationPreview }}
+        </v-card-text>
+        <v-divider />
+        <v-card-actions class="px-6 py-3 justify-end">
+          <v-btn variant="text" color="primary" @click="closeObservationDialog">
+            {{ $t('buttons.close') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useStore } from 'vuex'
 import { useRoute, useRouter } from 'vue-router'
 import { formatTime } from '@/shared/utils/timeUtils'
@@ -730,6 +794,9 @@ const taskAnswers = ref([])
 const showTaskDetailsModal = ref(false)
 const selectedUserSession = ref(null)
 const showSessionAnalyticsDialog = ref(false)
+const showObservationDialog = ref(false)
+const selectedObservation = ref(null)
+const overflowingObservations = ref({})
 
 // Búsqueda por nombre / email
 const searchTerm = ref('')
@@ -1257,6 +1324,105 @@ const closeTaskDetailsModal = () => {
   selectedUserSession.value = null
 }
 
+const observationElements = new Map()
+const observationElementToTask = new WeakMap()
+
+const updateObservationOverflow = (taskIndex, el) => {
+  if (!el || typeof el.scrollHeight !== 'number') return
+  const isOverflowing = el.scrollHeight > el.clientHeight + 1
+  if (!!overflowingObservations.value[taskIndex] === isOverflowing) return
+  overflowingObservations.value = {
+    ...overflowingObservations.value,
+    [taskIndex]: isOverflowing,
+  }
+}
+
+const observationResizeObserver =
+  typeof ResizeObserver !== 'undefined'
+    ? new ResizeObserver((entries) => {
+        entries.forEach((entry) => {
+          const taskIndex = observationElementToTask.get(entry.target)
+          if (taskIndex !== undefined) {
+            updateObservationOverflow(taskIndex, entry.target)
+          }
+        })
+      })
+    : null
+
+const setObservationRef = (taskIndex, el) => {
+  const prevEl = observationElements.get(taskIndex)
+  if (prevEl && prevEl !== el) {
+    observationResizeObserver?.unobserve(prevEl)
+    observationElementToTask.delete(prevEl)
+  }
+
+  if (!el) {
+    observationElements.delete(taskIndex)
+    if (taskIndex in overflowingObservations.value) {
+      const next = { ...overflowingObservations.value }
+      delete next[taskIndex]
+      overflowingObservations.value = next
+    }
+    return
+  }
+
+  observationElements.set(taskIndex, el)
+  observationElementToTask.set(el, taskIndex)
+  observationResizeObserver?.observe(el)
+  updateObservationOverflow(taskIndex, el)
+}
+
+const measureAllObservations = () => {
+  observationElements.forEach((el, taskIndex) => {
+    updateObservationOverflow(taskIndex, el)
+  })
+}
+
+const hasMultilineObservation = (text) =>
+  typeof text === 'string' && text.includes('\n')
+
+const canExpandObservation = (item) =>
+  !!item?.hasObservations &&
+  (!!overflowingObservations.value[item.taskIndex] ||
+    hasMultilineObservation(item.observationPreview))
+
+const openObservationDialog = (item) => {
+  if (!item?.hasObservations) return
+  selectedObservation.value = item
+  showObservationDialog.value = true
+}
+
+const closeObservationDialog = () => {
+  showObservationDialog.value = false
+  selectedObservation.value = null
+}
+
+watch(showObservationDialog, (isOpen) => {
+  if (!isOpen) selectedObservation.value = null
+})
+
+watch(showDialog, (isOpen) => {
+  if (!isOpen) {
+    closeObservationDialog()
+  } else {
+    nextTick(measureAllObservations)
+  }
+})
+
+watch(dialogItem, () => {
+  closeObservationDialog()
+  nextTick(measureAllObservations)
+})
+
+watch(taskSummaryRows, () => {
+  nextTick(measureAllObservations)
+})
+
+onBeforeUnmount(() => {
+  observationResizeObserver?.disconnect()
+  observationElements.clear()
+})
+
 const showFilters = ref(true)
 const toggleFilters = () => {
   showFilters.value = !showFilters.value
@@ -1488,6 +1654,31 @@ watch(
   line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.observation-expand-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--v-theme-primary));
+  cursor: pointer;
+  text-align: left;
+  line-height: 1.3;
+}
+
+.observation-expand-btn:hover,
+.observation-expand-btn:focus-visible {
+  text-decoration: underline;
+}
+
+.observation-dialog-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-height: 60vh;
+  overflow-y: auto;
+  line-height: 1.6;
 }
 
 .recording-chip-wrap {

@@ -3582,6 +3582,7 @@
       "completion": "Completion",
       "answer": "Answer",
       "observations": "Observations",
+      "viewFullComment": "View full comment",
       "recordings": "Recordings",
       "time": "Time",
       "noAnswer": "No answer",
