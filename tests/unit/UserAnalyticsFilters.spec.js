@@ -266,6 +266,9 @@ describe('UserAnalytics long task observations', () => {
     await nextTick()
 
     const rows = wrapper.vm.taskSummaryRows
+    const overflowingEl = { scrollHeight: 120, clientHeight: 42 }
+    const fittingEl = { scrollHeight: 42, clientHeight: 42 }
+
     expect(rows[0].observationPreview).toBe('-')
     expect(rows[0].hasObservations).toBe(false)
     expect(wrapper.vm.canExpandObservation(rows[0])).toBe(false)
@@ -276,16 +279,14 @@ describe('UserAnalytics long task observations', () => {
     expect(wrapper.vm.canExpandObservation(rows[2])).toBe(true)
     expect(wrapper.vm.canExpandObservation(rows[3])).toBe(false)
 
-    wrapper.vm.setObservationRef(3, { scrollHeight: 120, clientHeight: 42 })
+    wrapper.vm.setObservationRef(3, overflowingEl)
     expect(wrapper.vm.canExpandObservation(rows[3])).toBe(true)
 
     wrapper.vm.setObservationRef(3, null)
     expect(wrapper.vm.canExpandObservation(rows[3])).toBe(false)
 
-    wrapper.vm.setObservationRef(3, { scrollHeight: 120, clientHeight: 42 })
-    expect(wrapper.vm.canExpandObservation(rows[3])).toBe(true)
-
-    wrapper.vm.setObservationRef(3, { scrollHeight: 42, clientHeight: 42 })
+    wrapper.vm.setObservationRef(3, overflowingEl)
+    wrapper.vm.setObservationRef(3, fittingEl)
     expect(wrapper.vm.canExpandObservation(rows[3])).toBe(false)
 
     wrapper.vm.openObservationDialog(rows[0])
@@ -299,11 +300,11 @@ describe('UserAnalytics long task observations', () => {
       taskNumber: 4,
       taskName: 'Overflowing comment task',
       participantName: 'Ana',
-      observationPreview: session.tasks[3].taskObservations,
+      text: session.tasks[3].taskObservations,
     })
     expect(wrapper.vm.showSessionAnalyticsDialog).toBe(false)
 
-    // Switching participant closes the modal but preserves snapshot until after-leave
+    // Switching participant closes the modal but keeps the snapshot until after-leave
     wrapper.vm.dialogItem = { ...session, userDocId: 'u2', fullName: 'Luis' }
     await nextTick()
     expect(wrapper.vm.showObservationDialog).toBe(false)
@@ -319,11 +320,10 @@ describe('UserAnalytics long task observations', () => {
     const originalResizeObserver = global.ResizeObserver
     let callback = null
     const observe = jest.fn()
-    const unobserve = jest.fn()
     const disconnect = jest.fn()
     global.ResizeObserver = jest.fn((cb) => {
       callback = cb
-      return { observe, unobserve, disconnect }
+      return { observe, unobserve: jest.fn(), disconnect }
     })
 
     try {
@@ -354,6 +354,7 @@ describe('UserAnalytics long task observations', () => {
 
   it('opens the observation dialog without triggering row click and restores focus after leave', async () => {
     const session = setupObservations()
+    const slotStub = { template: '<div><slot /></div>' }
     const dataTableStub = {
       name: 'v-data-table',
       props: ['items'],
@@ -384,13 +385,13 @@ describe('UserAnalytics long task observations', () => {
             emits: ['after-leave'],
             template: '<div v-if="modelValue"><slot /></div>',
           },
-          'v-card': { template: '<div><slot /></div>' },
-          'v-card-title': { template: '<div><slot /></div>' },
-          'v-card-text': { template: '<div><slot /></div>' },
-          'v-card-actions': { template: '<div><slot /></div>' },
-          'v-container': { template: '<div><slot /></div>' },
-          'v-row': { template: '<div><slot /></div>' },
-          'v-col': { template: '<div><slot /></div>' },
+          'v-card': slotStub,
+          'v-card-title': slotStub,
+          'v-card-text': slotStub,
+          'v-card-actions': slotStub,
+          'v-container': slotStub,
+          'v-row': slotStub,
+          'v-col': slotStub,
           'v-data-table': dataTableStub,
         },
       },

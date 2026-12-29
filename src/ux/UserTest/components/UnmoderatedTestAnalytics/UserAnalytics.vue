@@ -723,18 +723,10 @@
               {{ $t('analytics.testDetails.observations') }}
             </div>
             <div
-              v-if="selectedObservation"
+              v-if="observationDialogSubtitle"
               class="text-caption text-medium-emphasis text-truncate"
             >
-              {{
-                [
-                  `T${selectedObservation.taskNumber}`,
-                  selectedObservation.taskName,
-                  selectedObservation.participantName,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-              }}
+              {{ observationDialogSubtitle }}
             </div>
           </div>
           <v-btn
@@ -748,7 +740,7 @@
         </v-card-title>
         <v-divider />
         <v-card-text class="px-6 py-5 observation-dialog-body">
-          {{ selectedObservation?.observationPreview }}
+          {{ selectedObservation?.text }}
         </v-card-text>
         <v-divider />
         <v-card-actions class="px-6 py-3 justify-end">
@@ -762,7 +754,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { useStore } from 'vuex'
 import { useRoute, useRouter } from 'vue-router'
 import { formatTime } from '@/shared/utils/timeUtils'
@@ -802,7 +794,7 @@ const selectedUserSession = ref(null)
 const showSessionAnalyticsDialog = ref(false)
 const showObservationDialog = ref(false)
 const selectedObservation = ref(null)
-const overflowingObservations = ref({})
+const overflowingTaskIndices = reactive(new Set())
 
 // Búsqueda por nombre / email
 const searchTerm = ref('')
@@ -1330,24 +1322,24 @@ const closeTaskDetailsModal = () => {
   selectedUserSession.value = null
 }
 
-const observationElements = new Map()
-const observationElementToTask = new WeakMap()
+const observationEls = new Map()
+const elToTaskIndex = new WeakMap()
 
 const updateObservationOverflow = (taskIndex, el) => {
   if (!el || typeof el.scrollHeight !== 'number') return
-  const isOverflowing = el.scrollHeight > el.clientHeight + 1
-  if (!!overflowingObservations.value[taskIndex] === isOverflowing) return
-  overflowingObservations.value = {
-    ...overflowingObservations.value,
-    [taskIndex]: isOverflowing,
+  // +1px absorbs subpixel rounding from line-clamp
+  if (el.scrollHeight > el.clientHeight + 1) {
+    overflowingTaskIndices.add(taskIndex)
+  } else {
+    overflowingTaskIndices.delete(taskIndex)
   }
 }
 
-const observationResizeObserver =
+const observationObserver =
   typeof ResizeObserver !== 'undefined'
     ? new ResizeObserver((entries) => {
         entries.forEach((entry) => {
-          const taskIndex = observationElementToTask.get(entry.target)
+          const taskIndex = elToTaskIndex.get(entry.target)
           if (taskIndex !== undefined) {
             updateObservationOverflow(taskIndex, entry.target)
           }
@@ -1356,42 +1348,43 @@ const observationResizeObserver =
     : null
 
 const setObservationRef = (taskIndex, el) => {
-  const prevEl = observationElements.get(taskIndex)
+  const prevEl = observationEls.get(taskIndex)
   if (prevEl === el) return
   if (prevEl) {
-    observationResizeObserver?.unobserve(prevEl)
-    observationElementToTask.delete(prevEl)
+    observationObserver?.unobserve(prevEl)
+    elToTaskIndex.delete(prevEl)
   }
 
   if (!el) {
-    observationElements.delete(taskIndex)
-    if (taskIndex in overflowingObservations.value) {
-      const next = { ...overflowingObservations.value }
-      delete next[taskIndex]
-      overflowingObservations.value = next
-    }
+    observationEls.delete(taskIndex)
+    overflowingTaskIndices.delete(taskIndex)
     return
   }
 
-  observationElements.set(taskIndex, el)
-  observationElementToTask.set(el, taskIndex)
-  observationResizeObserver?.observe(el)
+  observationEls.set(taskIndex, el)
+  elToTaskIndex.set(el, taskIndex)
+  observationObserver?.observe(el)
   updateObservationOverflow(taskIndex, el)
 }
 
-const measureAllObservations = () => {
-  observationElements.forEach((el, taskIndex) => {
+const remeasureObservations = () => {
+  observationEls.forEach((el, taskIndex) => {
     updateObservationOverflow(taskIndex, el)
   })
 }
 
-const hasMultilineObservation = (text) =>
-  typeof text === 'string' && text.includes('\n')
-
 const canExpandObservation = (item) =>
   !!item?.hasObservations &&
-  (!!overflowingObservations.value[item.taskIndex] ||
-    hasMultilineObservation(item.observationPreview))
+  (overflowingTaskIndices.has(item.taskIndex) ||
+    item.observationPreview?.includes('\n'))
+
+const observationDialogSubtitle = computed(() => {
+  const obs = selectedObservation.value
+  if (!obs) return ''
+  return [`T${obs.taskNumber}`, obs.taskName, obs.participantName]
+    .filter(Boolean)
+    .join(' · ')
+})
 
 let lastObservationTrigger = null
 
@@ -1399,11 +1392,10 @@ const openObservationDialog = (item, event) => {
   if (!item?.hasObservations) return
   lastObservationTrigger = event?.currentTarget || null
   selectedObservation.value = {
-    taskIndex: item.taskIndex,
     taskNumber: item.taskNumber,
     taskName: item.taskName,
     participantName: dialogItem.value?.fullName || '',
-    observationPreview: item.observationPreview,
+    text: item.observationPreview,
   }
   showObservationDialog.value = true
 }
@@ -1412,7 +1404,14 @@ const closeObservationDialog = () => {
   showObservationDialog.value = false
 }
 
+const dismissObservationDialog = () => {
+  lastObservationTrigger = null
+  closeObservationDialog()
+}
+
+// Clear after the close transition so the card doesn't flash blank
 const onObservationDialogAfterLeave = () => {
+  if (showObservationDialog.value) return
   selectedObservation.value = null
   const trigger = lastObservationTrigger
   lastObservationTrigger = null
@@ -1422,28 +1421,23 @@ const onObservationDialogAfterLeave = () => {
 }
 
 watch(showDialog, (isOpen) => {
-  if (!isOpen) {
-    lastObservationTrigger = null
-    closeObservationDialog()
-  } else {
-    nextTick(measureAllObservations)
-  }
+  if (isOpen) nextTick(remeasureObservations)
+  else dismissObservationDialog()
 })
 
 watch(dialogItem, () => {
-  lastObservationTrigger = null
-  closeObservationDialog()
-  nextTick(measureAllObservations)
+  dismissObservationDialog()
+  nextTick(remeasureObservations)
 })
 
 watch(taskSummaryRows, () => {
-  nextTick(measureAllObservations)
+  nextTick(remeasureObservations)
 })
 
 onBeforeUnmount(() => {
   lastObservationTrigger = null
-  observationResizeObserver?.disconnect()
-  observationElements.clear()
+  observationObserver?.disconnect()
+  observationEls.clear()
 })
 
 const showFilters = ref(true)
@@ -1704,7 +1698,6 @@ watch(
 
 .observation-dialog-body {
   white-space: pre-wrap;
-  word-break: break-word;
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
